@@ -13,6 +13,7 @@ struct MusicControllerSelectionView: View {
     let onContinue: () -> Void
 
     @Default(.mediaController) var mediaController
+    @Default(.mediaControllers) var mediaControllers
     
     private var availableMediaControllers: [MediaControllerType] {
         if MusicManager.shared.isNowPlayingDeprecated {
@@ -58,6 +59,7 @@ struct MusicControllerSelectionView: View {
 
             Button("Continue", action: {
                 self.mediaController = self.selectedMediaController
+                self.mediaControllers = [self.selectedMediaController.rawValue]
                 NotificationCenter.default.post(
                     name: Notification.Name.mediaControllerChanged,
                     object: nil
@@ -130,6 +132,8 @@ extension MediaControllerType {
             return "Connects directly to the Apple Music app."
         case .youtubeMusic:
             return "Requires a third-party client with API plugin enabled."
+        case .digKit:
+            return "Plays what DigKit is playing, and controls it from the notch."
         }
     }
 }

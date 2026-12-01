@@ -25,6 +25,14 @@ class MusicManager: ObservableObject {
     public private(set) var isNowPlayingDeprecated: Bool = false
     private let mediaChecker = MediaChecker()
 
+    // Sources activées : plusieurs lecteurs tournent en même temps, le notch affiche celle qui joue.
+    private var lecteurs: [MediaControllerType: any MediaControllerProtocol] = [:]
+    private var etatsSources: [MediaControllerType: PlaybackState] = [:]
+    private var recuSources: [MediaControllerType: Date] = [:]
+    private var debutLecture: [MediaControllerType: Date] = [:]
+    private var sourceActive: MediaControllerType?
+    private var minuteurSources: Timer?
+
     // Active controller
     private var activeController: (any MediaControllerProtocol)?
 
@@ -98,8 +106,15 @@ class MusicManager: ObservableObject {
     
     public func destroy() {
         debounceIdleTask?.cancel()
+        minuteurSources?.invalidate()
+        minuteurSources = nil
         cancellables.removeAll()
         controllerCancellables.removeAll()
+        lecteurs.removeAll()
+        etatsSources.removeAll()
+        recuSources.removeAll()
+        debutLecture.removeAll()
+        sourceActive = nil
         flipWorkItem?.cancel()
         transitionWorkItem?.cancel()
 
@@ -109,73 +124,122 @@ class MusicManager: ObservableObject {
 
     // MARK: - Setup Methods
     private func createController(for type: MediaControllerType) -> (any MediaControllerProtocol)? {
-        // Cleanup previous controller
-        if activeController != nil {
-            controllerCancellables.removeAll()
-            activeController = nil
-        }
-
-        let newController: (any MediaControllerProtocol)?
-
         switch type {
         case .nowPlaying:
             // Only create NowPlayingController if not deprecated on this macOS version
-            if !self.isNowPlayingDeprecated {
-                newController = NowPlayingController()
-            } else {
-                return nil
-            }
+            return self.isNowPlayingDeprecated ? nil : NowPlayingController()
         case .appleMusic:
-            newController = AppleMusicController()
+            return AppleMusicController()
         case .spotify:
-            newController = SpotifyController()
+            return SpotifyController()
         case .youtubeMusic:
-            newController = YouTubeMusicController()
+            return YouTubeMusicController()
+        case .digKit:
+            return DigKitController()
         }
+    }
 
-        // Set up state observation for the new controller
-        if let controller = newController {
+    private func setActiveControllerBasedOnPreference() {
+        minuteurSources?.invalidate()
+        minuteurSources = nil
+        controllerCancellables.removeAll()
+        lecteurs.removeAll()
+        etatsSources.removeAll()
+        recuSources.removeAll()
+        debutLecture.removeAll()
+        activeController = nil
+        sourceActive = nil
+
+        var types = MediaControllerType.sourcesActives
+        if self.isNowPlayingDeprecated { types.removeAll { $0 == .nowPlaying } }
+        if types.isEmpty { types = [.appleMusic] }
+
+        for type in types {
+            guard let controller = createController(for: type) else { continue }
+            lecteurs[type] = controller
             controller.playbackStatePublisher
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] state in
-                    guard let self = self,
-                          self.activeController === controller else { return }
-                    self.updateFromPlaybackState(state)
+                .sink { [weak self, weak controller] state in
+                    guard let self, let controller, self.lecteurs[type] === controller else { return }
+                    self.recevoir(state, de: type)
                 }
                 .store(in: &controllerCancellables)
         }
 
-        return newController
+        // Aucune source n'a pu démarrer : Apple Music comme secours, comportement d'avant.
+        if lecteurs.isEmpty, let secours = createController(for: .appleMusic) {
+            lecteurs[.appleMusic] = secours
+            secours.playbackStatePublisher
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] state in self?.recevoir(state, de: .appleMusic) }
+                .store(in: &controllerCancellables)
+        }
+
+        choisirSource(forcer: true)
+
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            self?.choisirSource()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        minuteurSources = t
     }
 
-    private func setActiveControllerBasedOnPreference() {
-        let preferredType = Defaults[.mediaController]
-        print("Preferred Media Controller: \(preferredType)")
-
-        // If NowPlaying is deprecated but that's the preference, use Apple Music instead
-        let controllerType = (self.isNowPlayingDeprecated && preferredType == .nowPlaying)
-            ? .appleMusic
-            : preferredType
-
-        if let controller = createController(for: controllerType) {
-            setActiveController(controller)
-        } else if controllerType != .appleMusic, let fallbackController = createController(for: .appleMusic) {
-            // Fallback to Apple Music if preferred controller couldn't be created
-            setActiveController(fallbackController)
+    /// Un lecteur vient de publier son état : on le garde, et on l'affiche s'il est la source active.
+    private func recevoir(_ state: PlaybackState, de type: MediaControllerType) {
+        let ancien = etatsSources[type]
+        etatsSources[type] = state
+        recuSources[type] = Date()
+        if state.isPlaying && ancien?.isPlaying != true {
+            debutLecture[type] = Date()
+        }
+        if type == sourceActive {
+            updateFromPlaybackState(state)
         }
     }
 
-    private func setActiveController(_ controller: any MediaControllerProtocol) {
-        // Cancel any existing flip animation
-        flipWorkItem?.cancel()
+    /// Choisit la source à afficher : celle qui joue (la dernière lancée gagne), sinon celle
+    /// qui a encore un morceau à l'écran, sinon la première activée.
+    private func choisirSource(forcer: Bool = false) {
+        let maintenant = Date()
+        var choix: MediaControllerType?
 
-        // Set new active controller
+        let jouent = etatsSources.filter { type, state in
+            state.isPlaying && maintenant.timeIntervalSince(recuSources[type] ?? .distantPast) < 5
+        }
+        if !jouent.isEmpty {
+            choix = jouent.max { a, b in
+                (debutLecture[a.key] ?? .distantPast) < (debutLecture[b.key] ?? .distantPast)
+            }?.key
+        }
+        if choix == nil, let active = sourceActive,
+           let etat = etatsSources[active], aDuContenu(etat) {
+            choix = active   // en pause : on garde le morceau affiché
+        }
+        if choix == nil {
+            choix = etatsSources.filter { aDuContenu($0.value) }
+                .max { a, b in
+                    (recuSources[a.key] ?? .distantPast) < (recuSources[b.key] ?? .distantPast)
+                }?.key
+        }
+        if choix == nil { choix = sourceActive ?? lecteurs.keys.first }
+        guard let choix, let controller = lecteurs[choix] else { return }
+        guard forcer || choix != sourceActive else { return }
+
+        sourceActive = choix
         activeController = controller
-        
+        flipWorkItem?.cancel()
         self.canFavoriteTrack = controller.supportsFavorite
+        if let etat = etatsSources[choix] {
+            updateFromPlaybackState(etat)
+        } else {
+            forceUpdate()
+        }
+    }
 
-        // Get current state from active controller
-        forceUpdate()
+    /// Un morceau réellement à l'écran. Les contrôleurs d'apps fermées publient leur état par défaut
+    /// (« I'm Handsome », durée 0) : il ne doit pas passer devant une vraie source en pause.
+    private func aDuContenu(_ etat: PlaybackState) -> Bool {
+        etat.isPlaying || (etat.duration > 0 && !etat.title.isEmpty)
     }
 
     // MARK: - Update Methods

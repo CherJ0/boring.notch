@@ -594,6 +594,7 @@ struct HUD: View {
 struct Media: View {
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
+    @Default(.mediaControllers) var mediaControllers
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @Default(.hideNotchOption) var hideNotchOption
     @Default(.enableSneakPeek) private var enableSneakPeek
@@ -604,39 +605,36 @@ struct Media: View {
     var body: some View {
         Form {
             Section {
-                Picker("Music Source", selection: $mediaController) {
-                    ForEach(availableMediaControllers) { controller in
-                        Text(controller.rawValue).tag(controller)
+                ForEach(availableMediaControllers) { controller in
+                    Toggle(isOn: sourceBinding(controller)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(controller.rawValue)
+                            Text(controller.description)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .onChange(of: mediaController) { _, _ in
-                    NotificationCenter.default.post(
-                        name: Notification.Name.mediaControllerChanged,
-                        object: nil
-                    )
                 }
             } header: {
-                Text("Media Source")
+                Text("Music sources")
             } footer: {
-                if MusicManager.shared.isNowPlayingDeprecated {
-                    HStack {
-                        Text("YouTube Music requires this third-party app to be installed: ")
-                            .foregroundStyle(.secondary)
-                            .font(.caption)
-                        Link(
-                            "https://github.com/pear-devs/pear-desktop",
-                            destination: URL(string: "https://github.com/pear-devs/pear-desktop")!
-                        )
-                        .font(.caption)
-                        .foregroundColor(.blue)  // Ensures it's visibly a link
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Enable one or more. The notch shows whichever source is playing, and its buttons control that app.")
+                    if MusicManager.shared.isNowPlayingDeprecated {
+                        HStack {
+                            Text("YouTube Music requires this third-party app to be installed: ")
+                            Link(
+                                "https://github.com/pear-devs/pear-desktop",
+                                destination: URL(string: "https://github.com/pear-devs/pear-desktop")!
+                            )
+                            .foregroundColor(.blue)  // Ensures it's visibly a link
+                        }
+                    } else {
+                        Text("'Now Playing' was the only option on previous versions and works with all media apps.")
                     }
-                } else {
-                    Text(
-                        "'Now Playing' was the only option on previous versions and works with all media apps."
-                    )
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             
             Section {
@@ -704,6 +702,32 @@ struct Media: View {
         } else {
             return MediaControllerType.allCases
         }
+    }
+
+    private var sourcesChoisies: [MediaControllerType] {
+        let enregistrees = mediaControllers.compactMap(MediaControllerType.init(rawValue:))
+        return enregistrees.isEmpty ? [mediaController] : enregistrees
+    }
+
+    /// Cocher/décocher une source. Au moins une reste cochée ; l'ancienne préférence unique
+    /// suit la première source pour les parties du code qui la lisent encore.
+    private func sourceBinding(_ controller: MediaControllerType) -> Binding<Bool> {
+        Binding(
+            get: { sourcesChoisies.contains(controller) },
+            set: { actif in
+                var choix = sourcesChoisies
+                if actif {
+                    if !choix.contains(controller) { choix.append(controller) }
+                } else {
+                    choix.removeAll { $0 == controller }
+                }
+                if choix.isEmpty { choix = [controller] }
+                let ordonnees = MediaControllerType.allCases.filter { choix.contains($0) }
+                mediaControllers = ordonnees.map(\.rawValue)
+                if let premiere = ordonnees.first { mediaController = premiere }
+                NotificationCenter.default.post(name: .mediaControllerChanged, object: nil)
+            }
+        )
     }
 }
 

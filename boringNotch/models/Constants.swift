@@ -47,6 +47,7 @@ enum MediaControllerType: String, CaseIterable, Identifiable, Defaults.Serializa
     case appleMusic = "Apple Music"
     case spotify = "Spotify"
     case youtubeMusic = "YouTube Music"
+    case digKit = "DigKit"
     
     var id: String { self.rawValue }
 }
@@ -182,6 +183,8 @@ extension Defaults.Keys {
     
     // MARK: Media Controller
     static let mediaController = Key<MediaControllerType>("mediaController", default: defaultMediaController)
+    // Sources cochées dans les réglages (plusieurs possibles). Vide = ancienne préférence unique.
+    static let mediaControllers = Key<[String]>("mediaControllers", default: [])
     
     // MARK: Advanced Settings
     static let useCustomAccentColor = Key<Bool>("useCustomAccentColor", default: false)
@@ -199,4 +202,13 @@ extension Defaults.Keys {
     }
 
     static let didClearLegacyURLCacheV1 = Key<Bool>("didClearLegacyURLCache_v1", default: false)
+}
+
+extension MediaControllerType {
+    /// Les sources cochées dans les réglages. Avant cette version il n'y en avait qu'une :
+    /// on la reprend tant que la nouvelle liste est vide.
+    static var sourcesActives: [MediaControllerType] {
+        let enregistrees = Defaults[.mediaControllers].compactMap(MediaControllerType.init(rawValue:))
+        return enregistrees.isEmpty ? [Defaults[.mediaController]] : enregistrees
+    }
 }
