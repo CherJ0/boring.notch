@@ -109,6 +109,12 @@ final class XPCHelperClient: NSObject {
     }
     
     nonisolated func isAccessibilityAuthorized() async -> Bool {
+        // The event tap lives in this process, so this process's own trust is what counts.
+        // With an ad-hoc signature the helper can report false even though the app is allowed.
+        if AXIsProcessTrusted() {
+            await MainActor.run { notifyAuthorizationChange(true) }
+            return true
+        }
         do {
             let service = await MainActor.run {
                 ensureRemoteService()
@@ -128,6 +134,10 @@ final class XPCHelperClient: NSObject {
     }
     
     nonisolated func ensureAccessibilityAuthorization(promptIfNeeded: Bool) async -> Bool {
+        if AXIsProcessTrusted() {
+            await MainActor.run { notifyAuthorizationChange(true) }
+            return true
+        }
         do {
             let service = await MainActor.run {
                 ensureRemoteService()

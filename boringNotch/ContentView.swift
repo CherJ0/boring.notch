@@ -23,6 +23,7 @@ struct ContentView: View {
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var brightnessManager = BrightnessManager.shared
     @ObservedObject var volumeManager = VolumeManager.shared
+    @ObservedObject var claudeBridge = ClaudeBridge.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
@@ -200,7 +201,16 @@ struct ContentView: View {
                         .fill(Color.black.opacity(0.01))
                         .frame(width: computedChinWidth, height: vm.chinHeight)
                 }
+                if let request = claudeBridge.current, vm.notchState == .closed {
+                    ClaudeRequestPanel(bridge: claudeBridge, request: request)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+        }
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: claudeBridge.current?.id)
+        .onChange(of: claudeBridge.current?.id) { _, id in
+            // Close the open notch so the request card has room.
+            if id != nil, vm.notchState == .open { vm.close() }
         }
         .padding(.bottom, 8)
         .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
