@@ -379,12 +379,14 @@ final class ClaudeBridge: ObservableObject {
         case "WebSearch":
             return (input["query"] as? String ?? "", .normal)
         case "ExitPlanMode":
-            // First real line of the plan, without the markdown marks.
+            // First sentence of the plan: skip headings ("# Plan", "## Contexte"), strip markdown marks.
             let plan = input["plan"] as? String ?? ""
-            let line = plan.split(separator: "\n").lazy
-                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#*-> ").union(.whitespaces)) }
-                .first { !$0.isEmpty } ?? ""
-            return (line, .normal)
+            let marks = CharacterSet(charactersIn: "#*->`_ ").union(.whitespaces)
+            let lines = plan.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            let clean = { (line: String) in line.trimmingCharacters(in: marks).replacingOccurrences(of: "**", with: "") }
+            let body = lines.first { !$0.hasPrefix("#") && !clean($0).isEmpty }
+            let heading = lines.map(clean).first { !$0.isEmpty && $0.lowercased() != "plan" }
+            return (body.map(clean) ?? heading ?? "", .normal)
         case "AskUserQuestion":
             return ("", .normal)
         default:

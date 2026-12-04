@@ -176,6 +176,8 @@ struct ClaudeRequestPanel: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Self.claudeOrange)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .truncationMode(.tail)
                     PulsingDot()
                 }
             } else if isPermission {
@@ -218,14 +220,16 @@ struct ClaudeRequestPanel: View {
         VStack(spacing: currentQuestion.map(rowGap) ?? 4) {
             if let question = currentQuestion {
                 Text(question.question)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: Self.titleFontSize, weight: .semibold))
                     .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.9)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity)
-                    .frame(height: Self.titleHeight)
+                    .frame(height: titleHeight(question))
                     .padding(.bottom, 2)
+                    .help(question.question)
 
                 optionList(question)
 
@@ -263,13 +267,41 @@ struct ClaudeRequestPanel: View {
         .transition(.blurReplace)
     }
 
-    private static let titleHeight: CGFloat = 20
+    private static let titleFontSize: CGFloat = 13
     private static let footerHeight: CGFloat = 22
 
     /// Rows and gaps shrink a little with four options, so the card still fits.
     /// Up to four options are all shown; past four, the list scrolls inside a four-row window
     /// that fades at its edges while there is more to see.
-    private static let visibleRows = 4
+    private static let maxVisibleRows = 4
+
+    /// Width left for text inside the card.
+    private var contentWidth: CGFloat { 380 - 2 * (topRadius + 8) }
+
+    /// Whether the question needs a second line at full size.
+    private func titleWraps(_ question: ClaudeQuestion) -> Bool {
+        let font = NSFont.systemFont(ofSize: Self.titleFontSize, weight: .semibold)
+        let width = (question.question as NSString).size(withAttributes: [.font: font]).width
+        return width > contentWidth - 4
+    }
+
+    private func titleHeight(_ question: ClaudeQuestion) -> CGFloat {
+        titleWraps(question) ? 34 : 20
+    }
+
+    /// Compact rows once the card gets crowded (four options or more, or a two-line question).
+    private func isCompact(_ question: ClaudeQuestion) -> Bool {
+        question.options.count >= Self.maxVisibleRows || titleWraps(question)
+    }
+
+    /// How many rows fit in the notch window; past that the list scrolls.
+    private func visibleRows(_ question: ClaudeQuestion) -> Int {
+        let gap = rowGap(question), row = rowHeight(question)
+        let fixed = earHeight + bottomInset + 4 + titleHeight(question) + 2 + 2 * gap + Self.footerHeight
+        let room = windowSize.height - fixed
+        let fit = Int(((room + gap) / (row + gap)).rounded(.down))
+        return max(2, min(Self.maxVisibleRows, fit))
+    }
 
     @ViewBuilder
     private func optionList(_ question: ClaudeQuestion) -> some View {
@@ -291,7 +323,7 @@ struct ClaudeRequestPanel: View {
             }
         }
 
-        if question.options.count <= Self.visibleRows {
+        if question.options.count <= visibleRows(question) {
             rows
         } else {
             let viewport = listHeight(question)
@@ -342,32 +374,34 @@ struct ClaudeRequestPanel: View {
 
     /// Height taken by the options: all of them, or the four-row window.
     private func listHeight(_ question: ClaudeQuestion) -> CGFloat {
-        let shown = CGFloat(min(question.options.count, Self.visibleRows))
+        let shown = CGFloat(min(question.options.count, visibleRows(question)))
         return shown * rowHeight(question) + max(shown - 1, 0) * rowGap(question)
     }
 
     private func rowHeight(_ question: ClaudeQuestion) -> CGFloat {
-        question.options.count >= Self.visibleRows ? 24 : 28
+        isCompact(question) ? 24 : 28
     }
 
     private func rowGap(_ question: ClaudeQuestion) -> CGFloat {
-        question.options.count >= Self.visibleRows ? 3 : 5
+        isCompact(question) ? 3 : 5
     }
 
     /// Height of the question body, added up from its fixed parts.
     private func questionBodyHeight(_ question: ClaudeQuestion) -> CGFloat {
         // top 4 + title + 2, the options, the footer, with a gap on each side of the options.
-        return 4 + Self.titleHeight + 2 + listHeight(question) + 2 * rowGap(question) + Self.footerHeight
+        return 4 + titleHeight(question) + 2 + listHeight(question) + 2 * rowGap(question) + Self.footerHeight
     }
 
     /// Claude's plan is ready: approve it, or keep working on it.
     private var planBody: some View {
         VStack(spacing: 12) {
             Text(request.detail.isEmpty ? "Le plan est prêt" : request.detail)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(.white)
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
                 .truncationMode(.tail)
+                .help(request.detail)
                 .frame(maxWidth: .infinity)
 
             HStack(spacing: 8) {
@@ -384,11 +418,13 @@ struct ClaudeRequestPanel: View {
         VStack(spacing: 12) {
             Text(summary)
                 .font(request.title == "Bash"
-                      ? .system(size: 13, weight: .medium, design: .monospaced)
-                      : .system(size: 14, weight: .semibold))
+                      ? .system(size: 12, weight: .medium, design: .monospaced)
+                      : .system(size: 13.5, weight: .semibold))
                 .foregroundStyle(request.risk == .high ? Color(red: 1, green: 0.45, blue: 0.4) : .white)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .multilineTextAlignment(.center)
+                .lineLimit(request.title == "Bash" ? 3 : 2)
+                .truncationMode(.tail)
+                .help(request.detail)
                 .frame(maxWidth: .infinity)
 
             HStack(spacing: 8) {
@@ -407,16 +443,35 @@ struct ClaudeRequestPanel: View {
         let file = (detail as NSString).lastPathComponent
         let text: String
         switch request.title {
-        case "Bash": text = detail.isEmpty ? "Lancer une commande" : detail
+        case "Bash": text = detail.isEmpty ? "Lancer une commande" : Self.trimmedCommand(detail)
         case "Edit", "MultiEdit", "NotebookEdit": text = "Modifier \(file)"
         case "Write": text = "Créer \(file)"
         case "Read": text = "Lire \(file)"
         case "WebFetch": text = "Ouvrir \(URL(string: detail)?.host ?? detail)"
         case "WebSearch": text = "Rechercher « \(detail) »"
         default:
-            text = "Utiliser \(request.title.replacingOccurrences(of: "mcp__", with: "").replacingOccurrences(of: "__", with: " · "))"
+            text = "Utiliser \(Self.toolName(request.title))"
         }
         return request.risk == .high ? "⚠︎ " + text : text
+    }
+
+    /// Drops a leading `cd <dir> &&`: the project is already known, the command is what matters.
+    static func trimmedCommand(_ command: String) -> String {
+        let pattern = #"^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*"#
+        guard let range = command.range(of: pattern, options: .regularExpression) else { return command }
+        let rest = command[range.upperBound...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? command : rest
+    }
+
+    /// `mcp__server__do-thing` reads as "server · do thing"; servers named by an id are left out.
+    static func toolName(_ raw: String) -> String {
+        guard raw.hasPrefix("mcp__") else { return raw }
+        let parts = raw.dropFirst(5).components(separatedBy: "__")
+        let action = (parts.last ?? raw).replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+        guard parts.count > 1 else { return action }
+        let server = parts.dropLast().joined(separator: " ")
+        let isID = server.range(of: #"^[0-9a-f]{8}-[0-9a-f-]+$"#, options: .regularExpression) != nil
+        return isID ? action : "\(server) · \(action)"
     }
 }
 
@@ -444,20 +499,35 @@ private struct OptionRow: View {
                     .frame(width: 16, height: 16)
                     .background(.white.opacity(0.12), in: Circle())
             }
-            Text(option.label)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .layoutPriority(1)
-            Text(option.description)
-                .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.45))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            // Label and description when both fit; else the label alone, shrunk a little if needed.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    label
+                    if !option.description.isEmpty {
+                        Text(option.description)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                label
+                label
+                    .minimumScaleFactor(0.8)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
         .frame(height: height)
+    }
+
+    private var label: some View {
+        Text(option.label)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
     }
 }
 
