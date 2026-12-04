@@ -201,13 +201,20 @@ struct ContentView: View {
                         .fill(Color.black.opacity(0.01))
                         .frame(width: computedChinWidth, height: vm.chinHeight)
                 }
-                if let request = claudeBridge.current, vm.notchState == .closed {
-                    ClaudeRequestPanel(bridge: claudeBridge, request: request)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: claudeBridge.current?.id)
+        .overlay(alignment: .top) {
+            // Claude Code request: grows out of the notch like a Dynamic Island.
+            if let request = claudeBridge.current, vm.notchState == .closed {
+                ClaudeRequestPanel(
+                    bridge: claudeBridge,
+                    request: request,
+                    notchSize: CGSize(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
+                )
+                .transition(.asymmetric(insertion: .identity, removal: .scale(scale: 0.6, anchor: .top).combined(with: .opacity)))
+            }
+        }
+        .animation(.spring(response: 0.45, dampingFraction: 0.8), value: claudeBridge.current?.id)
         .onChange(of: claudeBridge.current?.id) { _, id in
             // Close the open notch so the request card has room.
             if id != nil, vm.notchState == .open { vm.close() }

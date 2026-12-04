@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import Defaults
 import Foundation
 import KeyboardShortcuts
 import Network
@@ -22,8 +23,22 @@ enum ClaudeDecision {
     case passThrough
 }
 
+/// One question of Claude's AskUserQuestion tool (multiple choice).
+struct ClaudeQuestion: Equatable {
+    struct Option: Equatable {
+        let label: String
+        let description: String
+    }
+    let question: String
+    let header: String
+    let options: [Option]
+    let multiSelect: Bool
+}
+
 struct ClaudeRequest: Identifiable, Equatable {
-    enum Kind { case permission, notice }
+    /// permission: allow / deny. question: Claude asks a multiple-choice question (AskUserQuestion).
+    /// plan: Claude's plan is ready (ExitPlanMode). notice: information only.
+    enum Kind { case permission, question, plan, notice }
     enum Risk { case normal, high }
 
     let id = UUID()
@@ -35,6 +50,16 @@ struct ClaudeRequest: Identifiable, Equatable {
     let risk: Risk
     let canAlwaysAllow: Bool
     let symbol: String
+    /// false for activities that are not from Claude (Bluetooth...): the island shows `symbol` instead of the spark.
+    var isClaude: Bool = true
+    /// Bluetooth island: battery level when the device reports one, and whether it just connected.
+    var battery: Int?
+    var connected: Bool = true
+    /// Questions of an AskUserQuestion call, shown one after the other.
+    var questions: [ClaudeQuestion] = []
+
+    /// Cards that hold a hook open and wait for an answer.
+    var waitsForAnswer: Bool { kind != .notice }
 
     static func == (lhs: ClaudeRequest, rhs: ClaudeRequest) -> Bool { lhs.id == rhs.id }
 }
@@ -52,6 +77,8 @@ final class ClaudeBridge: ObservableObject {
     private var listener: NWListener?
     private var connections: [UUID: ClaudeConnection] = [:]
     private var pendingSuggestions: [UUID: [Any]] = [:]
+    /// Original tool input of an AskUserQuestion call: the answer sends it back with the answers added.
+    private var pendingInputs: [UUID: [String: Any]] = [:]
     private var noticeTimers: [UUID: Task<Void, Never>] = [:]
 
     private init() {}
@@ -82,6 +109,32 @@ final class ClaudeBridge: ObservableObject {
         updateShortcuts()
     }
 
+    // MARK: Other activities
+
+    /// Shows a short compact island that is not from Claude (Bluetooth device, ...).
+    func showActivity(symbol: String, text: String, seconds: Double = 4) {
+        var request = ClaudeRequest(kind: .notice, sessionID: "", title: "", detail: text, project: "",
+                                    risk: .normal, canAlwaysAllow: false, symbol: symbol)
+        request.isClaude = false
+        present(request, autoDismiss: seconds)
+    }
+
+    /// Compact Bluetooth island: device icon on the left, battery ring on the right, no name.
+    func showBluetooth(symbol: String, battery: Int?, connected: Bool) {
+        var request = ClaudeRequest(kind: .notice, sessionID: "", title: "", detail: "", project: "",
+                                    risk: .normal, canAlwaysAllow: false, symbol: symbol)
+        request.isClaude = false
+        request.battery = battery
+        request.connected = connected
+        present(request, autoDismiss: connected ? 3.5 : 2.5)
+    }
+
+    /// Fake permission request from the settings, to preview the island. Answers go nowhere.
+    func showDemo() {
+        present(ClaudeRequest(kind: .permission, sessionID: "demo", title: "Edit", detail: "ContentView.swift",
+                              project: "", risk: .normal, canAlwaysAllow: false, symbol: "pencil.line"))
+    }
+
     // MARK: Answering
 
     func answerCurrent(_ decision: ClaudeDecision) {
@@ -91,13 +144,43 @@ final class ClaudeBridge: ObservableObject {
 
     func answer(_ id: UUID, _ decision: ClaudeDecision) {
         guard let request = queue.first(where: { $0.id == id }) else { return }
-        if request.kind == .permission, let conn = connections[id] {
-            conn.respond(json: Self.permissionBody(decision, suggestions: pendingSuggestions[id]))
+        if request.waitsForAnswer, let conn = connections[id] {
+            let refusal = request.kind == .plan
+                ? "Plan pas encore validé depuis le notch : continue à le travailler avec moi."
+                : "Refusé depuis le notch."
+            conn.respond(json: Self.permissionBody(decision, suggestions: pendingSuggestions[id], refusal: refusal))
         }
         remove(id)
     }
 
-    private static func permissionBody(_ decision: ClaudeDecision, suggestions: [Any]?) -> [String: Any] {
+    /// Answers an AskUserQuestion card. `answers` maps each question text to the chosen label(s).
+    func answerQuestions(_ id: UUID, answers: [String: String]) {
+        guard queue.contains(where: { $0.id == id }) else { return }
+        if let conn = connections[id] {
+            var input = pendingInputs[id] ?? [:]
+            input["answers"] = answers
+            let verdict: [String: Any] = ["behavior": "allow", "updatedInput": input]
+            conn.respond(json: ["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": verdict]])
+        }
+        remove(id)
+    }
+
+    /// Fake question from the settings, to preview the island. Answers go nowhere.
+    func showQuestionDemo() {
+        var request = ClaudeRequest(kind: .question, sessionID: "demo", title: "AskUserQuestion", detail: "",
+                                    project: "boring.notch", risk: .normal, canAlwaysAllow: false,
+                                    symbol: "questionmark.bubble.fill")
+        request.questions = [ClaudeQuestion(
+            question: "Quelle source musicale veux-tu par défaut ?", header: "Musique",
+            options: [.init(label: "Spotify", description: "L'app Spotify"),
+                      .init(label: "DigKit", description: "Le lecteur DigKit"),
+                      .init(label: "Les deux", description: "Celle qui joue")],
+            multiSelect: false)]
+        present(request)
+    }
+
+    private static func permissionBody(_ decision: ClaudeDecision, suggestions: [Any]?,
+                                       refusal: String) -> [String: Any] {
         var verdict: [String: Any]
         switch decision {
         case .passThrough:
@@ -108,7 +191,7 @@ final class ClaudeBridge: ObservableObject {
             verdict = ["behavior": "allow"]
             if let suggestions, !suggestions.isEmpty { verdict["updatedPermissions"] = suggestions }
         case .deny:
-            verdict = ["behavior": "deny", "message": "Refusé depuis le notch."]
+            verdict = ["behavior": "deny", "message": refusal]
         }
         return ["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": verdict]]
     }
@@ -116,6 +199,7 @@ final class ClaudeBridge: ObservableObject {
     private func remove(_ id: UUID) {
         queue.removeAll { $0.id == id }
         pendingSuggestions[id] = nil
+        pendingInputs[id] = nil
         noticeTimers[id]?.cancel()
         noticeTimers[id] = nil
         // The connection is already answered or already closed by the time we get here.
@@ -124,7 +208,8 @@ final class ClaudeBridge: ObservableObject {
     }
 
     private func updateShortcuts() {
-        if current?.kind == .permission {
+        // Accept / deny shortcuts only make sense for a yes-or-no card.
+        if current?.kind == .permission || current?.kind == .plan {
             KeyboardShortcuts.enable(.claudeAllow, .claudeDeny)
         } else {
             KeyboardShortcuts.disable(.claudeAllow, .claudeDeny)
@@ -166,13 +251,21 @@ final class ClaudeBridge: ObservableObject {
     }
 
     private func handlePermission(_ json: [String: Any], key: UUID) {
+        guard Defaults[.claudeIslandEnabled], Defaults[.claudeShowPermissions] else {
+            // Turned off: answer nothing so Claude Code shows its usual prompt.
+            connections[key]?.respond(json: [:])
+            connections[key] = nil
+            return
+        }
         let tool = json["tool_name"] as? String ?? "Tool"
         let input = json["tool_input"] as? [String: Any] ?? [:]
         let suggestions = json["permission_suggestions"] as? [Any] ?? []
         let (detail, risk) = Self.describe(tool: tool, input: input)
+        let questions = tool == "AskUserQuestion" ? Self.questions(from: input) : []
+        let kind: ClaudeRequest.Kind = !questions.isEmpty ? .question : (tool == "ExitPlanMode" ? .plan : .permission)
 
-        let request = ClaudeRequest(
-            kind: .permission,
+        var request = ClaudeRequest(
+            kind: kind,
             sessionID: json["session_id"] as? String ?? "",
             title: tool,
             detail: detail,
@@ -181,6 +274,8 @@ final class ClaudeBridge: ObservableObject {
             canAlwaysAllow: !suggestions.isEmpty,
             symbol: Self.symbol(for: tool)
         )
+        request.questions = questions
+        if kind == .question { pendingInputs[request.id] = input }
         // Re-key so the connection is found by request id.
         if let conn = connections.removeValue(forKey: key) {
             conn.key = request.id
@@ -195,20 +290,29 @@ final class ClaudeBridge: ObservableObject {
         let session = json["session_id"] as? String ?? ""
         let project = Self.project(from: json["cwd"] as? String)
 
+        guard Defaults[.claudeIslandEnabled] else { return }
         switch event {
         case "Notification":
+            guard Defaults[.claudeShowNotifications] else { return }
             let type = json["notification_type"] as? String ?? ""
             // The permission card already covers this prompt.
-            if type == "permission_prompt",
-               queue.contains(where: { $0.kind == .permission && $0.sessionID == session }) { return }
-            let message = json["message"] as? String ?? "Claude a besoin de toi"
+            if type == "permission_prompt" || type.hasPrefix("elicitation"),
+               queue.contains(where: { $0.waitsForAnswer && $0.sessionID == session }) { return }
+            let message: String
+            switch type {
+            case "idle_prompt": message = "En attente"
+            case "permission_prompt": message = "Autorisation"
+            case "elicitation_dialog", "elicitation_url_dialog": message = "Question"
+            default: message = "Notification"
+            }
             present(ClaudeRequest(kind: .notice, sessionID: session, title: "Claude",
                                   detail: message, project: project, risk: .normal,
                                   canAlwaysAllow: false, symbol: "bell.fill"),
                     autoDismiss: 8)
         case "Stop":
+            guard Defaults[.claudeShowDone] else { return }
             present(ClaudeRequest(kind: .notice, sessionID: session, title: "Done",
-                                  detail: "Claude a terminé", project: project, risk: .normal,
+                                  detail: "Terminé", project: project, risk: .normal,
                                   canAlwaysAllow: false, symbol: "checkmark.circle.fill"),
                     autoDismiss: 5)
         default:
@@ -218,9 +322,8 @@ final class ClaudeBridge: ObservableObject {
 
     private func present(_ request: ClaudeRequest, autoDismiss seconds: Double? = nil) {
         queue.append(request)
-        // Permission cards first, then notices, each in arrival order.
-        queue.sort { ($0.kind == .permission ? 0 : 1) < ($1.kind == .permission ? 0 : 1) }
-        NSSound(named: "Tink")?.play()
+        // Cards waiting for an answer first, then notices, each in arrival order.
+        queue.sort { ($0.waitsForAnswer ? 0 : 1) < ($1.waitsForAnswer ? 0 : 1) }
         updateShortcuts()
         if let seconds {
             noticeTimers[request.id] = Task { [weak self] in
@@ -244,7 +347,22 @@ final class ClaudeBridge: ObservableObject {
         case "Edit", "Write", "MultiEdit", "NotebookEdit": return "pencil.line"
         case "Read", "Glob", "Grep": return "doc.text.magnifyingglass"
         case "WebFetch", "WebSearch": return "globe"
+        case "AskUserQuestion": return "questionmark.bubble.fill"
+        case "ExitPlanMode": return "list.bullet.clipboard.fill"
         default: return tool.hasPrefix("mcp__") ? "puzzlepiece.extension.fill" : "wrench.and.screwdriver.fill"
+        }
+    }
+
+    private static func questions(from input: [String: Any]) -> [ClaudeQuestion] {
+        let raw = input["questions"] as? [[String: Any]] ?? []
+        return raw.compactMap { item in
+            let options = (item["options"] as? [[String: Any]] ?? []).compactMap { option -> ClaudeQuestion.Option? in
+                guard let label = option["label"] as? String, !label.isEmpty else { return nil }
+                return .init(label: label, description: option["description"] as? String ?? "")
+            }
+            guard let question = item["question"] as? String, !options.isEmpty else { return nil }
+            return ClaudeQuestion(question: question, header: item["header"] as? String ?? "",
+                                  options: options, multiSelect: item["multiSelect"] as? Bool ?? false)
         }
     }
 
@@ -260,6 +378,15 @@ final class ClaudeBridge: ObservableObject {
             return (input["url"] as? String ?? "", .normal)
         case "WebSearch":
             return (input["query"] as? String ?? "", .normal)
+        case "ExitPlanMode":
+            // First real line of the plan, without the markdown marks.
+            let plan = input["plan"] as? String ?? ""
+            let line = plan.split(separator: "\n").lazy
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#*-> ").union(.whitespaces)) }
+                .first { !$0.isEmpty } ?? ""
+            return (line, .normal)
+        case "AskUserQuestion":
+            return ("", .normal)
         default:
             if let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
                let text = String(data: data, encoding: .utf8) {
@@ -370,12 +497,23 @@ final class ClaudeConnection {
     private func notifyClosed() {
         guard !finished else { return }
         finished = true
+        // The peer is gone: release the socket, otherwise it lingers in CLOSED state.
+        connection.cancel()
         let handler = onClosed
         Task { @MainActor in handler?() }
     }
 }
 
 // MARK: - Shortcuts
+
+extension Defaults.Keys {
+    static let claudeIslandEnabled = Key<Bool>("claudeIslandEnabled", default: true)
+    static let claudeShowPermissions = Key<Bool>("claudeShowPermissions", default: true)
+    static let claudeShowDone = Key<Bool>("claudeShowDone", default: true)
+    static let claudeShowNotifications = Key<Bool>("claudeShowNotifications", default: true)
+    static let claudeSparkFollowsMusic = Key<Bool>("claudeSparkFollowsMusic", default: true)
+    static let bluetoothActivityEnabled = Key<Bool>("bluetoothActivityEnabled", default: true)
+}
 
 extension KeyboardShortcuts.Name {
     static let claudeAllow = Self("claudeAllow", default: .init(.y, modifiers: [.control, .option]))

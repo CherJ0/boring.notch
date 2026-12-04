@@ -23,7 +23,8 @@ final class DigKitController: MediaControllerProtocol {
     }
 
     var supportsVolumeControl: Bool { true }
-    var supportsFavorite: Bool { false }
+    /// Le cœur du notch = « Je garde » de DigKit, pour les morceaux de la liste (pas les fichiers de la collection).
+    var supportsFavorite: Bool { true }
 
     // MARK: - Private Properties
     private var timer: Timer?
@@ -32,6 +33,7 @@ final class DigKitController: MediaControllerProtocol {
     private var dernierePochette: String?
     private var pochettes: [String: Data] = [:]
     private var videDepuis: Date?
+    private var numero = ""
 
     private struct Etat: Decodable {
         let titre: String?
@@ -41,6 +43,8 @@ final class DigKitController: MediaControllerProtocol {
         let duree: Double?
         let enLecture: Bool?
         let maj: Double?
+        let n: String?
+        let garde: Bool?
     }
 
     private struct Reponse: Decodable {
@@ -79,7 +83,34 @@ final class DigKitController: MediaControllerProtocol {
 
     func toggleShuffle() async {}
     func toggleRepeat() async {}
-    func setFavorite(_ favorite: Bool) async {}
+    func setFavorite(_ favorite: Bool) async {
+        // Le cœur change tout de suite ; l'état relu ensuite confirme (ou corrige).
+        var etat = playbackState
+        etat.isFavorite = favorite
+        playbackState = etat
+
+        if favorite {
+            // Même clic que le bouton « Je garde » du lecteur DigKit : il passe à « Gardé ».
+            await envoyer("garder")
+            try? await Task.sleep(for: .milliseconds(900))
+            await updatePlaybackInfo()
+            return
+        }
+
+        // Le lecteur DigKit n'a pas de « Je ne garde plus » : on retire le choix dans la liste.
+        guard !numero.isEmpty,
+              let chemin = numero.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            await updatePlaybackInfo()
+            return
+        }
+        var requete = URLRequest(url: Self.racine.appendingPathComponent("api/morceaux/\(chemin)"))
+        requete.httpMethod = "PATCH"
+        requete.timeoutInterval = 2
+        requete.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        requete.httpBody = try? JSONSerialization.data(withJSONObject: ["voulu": false])
+        _ = try? await URLSession.shared.data(for: requete)
+        await updatePlaybackInfo()
+    }
 
     func isActive() -> Bool {
         guard Date().timeIntervalSince(derniereReponse) < 3 else { return false }
@@ -133,6 +164,8 @@ final class DigKitController: MediaControllerProtocol {
         nouvelEtat.currentTime = etat.position ?? 0
         nouvelEtat.duration = etat.duree ?? 0
         nouvelEtat.isPlaying = joue
+        numero = etat.n ?? ""
+        nouvelEtat.isFavorite = etat.garde ?? false
         nouvelEtat.playbackRate = joue ? 1 : 0
         nouvelEtat.lastUpdated = Date()
 

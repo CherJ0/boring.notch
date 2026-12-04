@@ -282,6 +282,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
 
         ClaudeBridge.shared.start()
+        BluetoothActivityManager.shared.start()
 
         NotificationCenter.default.addObserver(
             self,

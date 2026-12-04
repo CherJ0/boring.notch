@@ -281,7 +281,8 @@ class BoringViewCoordinator: ObservableObject {
         didSet {
             if expandingView.show {
                 expandingViewTask?.cancel()
-                let duration: TimeInterval = (expandingView.type == .download ? 2 : 3)
+                // Title and artist are only a heads-up: they leave the notch after 6 s.
+                let duration: TimeInterval = expandingView.type == .download ? 2 : (expandingView.type == .music ? 6 : 3)
                 let currentType = expandingView.type
                 expandingViewTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(duration))
