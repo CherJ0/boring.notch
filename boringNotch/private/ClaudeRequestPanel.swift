@@ -45,7 +45,7 @@ struct ClaudeRequestPanel: View {
     private var islandWidth: CGFloat {
         switch phase {
         case .collapsed: return notchSize.width
-        case .expanded: return isPermission ? 380 : notchSize.width + (request.isClaude ? 150 : 96)
+        case .expanded: return isPermission ? 380 : notchSize.width + (request.isClaude ? 184 : 96)
         case .resolved: return notchSize.width + 110
         }
     }
@@ -60,7 +60,7 @@ struct ClaudeRequestPanel: View {
         if request.kind == .question, let question = currentQuestion {
             // The question body swaps per step (blur transition), so its measure can lag:
             // add up its fixed parts instead. Capped by the notch window (210 pt).
-            return min(earHeight + questionBodyHeight(question) + bottomInset, windowSize.height)
+            return min(earHeight + questionBodyHeight(question) + questionInset(question), windowSize.height)
         }
         return min(earHeight + bodyHeight + bottomInset, windowSize.height)
     }
@@ -190,6 +190,7 @@ struct ClaudeRequestPanel: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
     }
@@ -286,7 +287,12 @@ struct ClaudeRequestPanel: View {
     }
 
     private func titleHeight(_ question: ClaudeQuestion) -> CGFloat {
-        titleWraps(question) ? 34 : 20
+        titleWraps(question) ? 32 : 20
+    }
+
+    /// A two-line question with many options gets a little less room under it, so four rows still fit.
+    private func questionInset(_ question: ClaudeQuestion) -> CGFloat {
+        titleWraps(question) && question.options.count >= Self.maxVisibleRows ? 12 : bottomInset
     }
 
     /// Compact rows once the card gets crowded (four options or more, or a two-line question).
@@ -297,7 +303,7 @@ struct ClaudeRequestPanel: View {
     /// How many rows fit in the notch window; past that the list scrolls.
     private func visibleRows(_ question: ClaudeQuestion) -> Int {
         let gap = rowGap(question), row = rowHeight(question)
-        let fixed = earHeight + bottomInset + 4 + titleHeight(question) + 2 + 2 * gap + Self.footerHeight
+        let fixed = earHeight + questionInset(question) + 4 + titleHeight(question) + 2 + 2 * gap + Self.footerHeight
         let room = windowSize.height - fixed
         let fit = Int(((room + gap) / (row + gap)).rounded(.down))
         return max(2, min(Self.maxVisibleRows, fit))
@@ -379,7 +385,8 @@ struct ClaudeRequestPanel: View {
     }
 
     private func rowHeight(_ question: ClaudeQuestion) -> CGFloat {
-        isCompact(question) ? 24 : 28
+        guard isCompact(question) else { return 28 }
+        return titleWraps(question) && question.options.count >= Self.maxVisibleRows ? 22 : 24
     }
 
     private func rowGap(_ question: ClaudeQuestion) -> CGFloat {
@@ -449,6 +456,7 @@ struct ClaudeRequestPanel: View {
         case "Read": text = "Lire \(file)"
         case "WebFetch": text = "Ouvrir \(URL(string: detail)?.host ?? detail)"
         case "WebSearch": text = "Rechercher « \(detail) »"
+        case "Glob", "Grep": text = detail.isEmpty ? "Chercher dans le projet" : "Chercher « \(detail) »"
         default:
             text = "Utiliser \(Self.toolName(request.title))"
         }

@@ -418,6 +418,10 @@ final class ClaudeBridge: ObservableObject {
             return (input["url"] as? String ?? "", .normal)
         case "WebSearch":
             return (input["query"] as? String ?? "", .normal)
+        case "Read", "NotebookRead":
+            return (input["file_path"] as? String ?? input["notebook_path"] as? String ?? "", .normal)
+        case "Glob", "Grep":
+            return (input["pattern"] as? String ?? "", .normal)
         case "ExitPlanMode":
             // First sentence of the plan: skip headings ("# Plan", "## Contexte"), strip markdown marks.
             let plan = input["plan"] as? String ?? ""
