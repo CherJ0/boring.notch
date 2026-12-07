@@ -58,6 +58,9 @@ struct ClaudeRequest: Identifiable, Equatable {
     /// Questions of an AskUserQuestion call, shown one after the other.
     var questions: [ClaudeQuestion] = []
 
+    /// Bundle id of the app running this Claude session (Claude desktop, Terminal, iTerm…), empty if unknown.
+    var host = ""
+
     /// Cards that hold a hook open and wait for an answer.
     var waitsForAnswer: Bool { kind != .notice }
 
@@ -72,7 +75,15 @@ final class ClaudeBridge: ObservableObject {
     static let port: UInt16 = 47890
 
     @Published private(set) var queue: [ClaudeRequest] = []
-    var current: ClaudeRequest? { queue.first }
+    /// The app in front. A card whose session runs in that app stays out of the notch:
+    /// Claude already shows it there. It comes back if you switch to another app while it still waits.
+    @Published private(set) var frontmostApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+    var current: ClaudeRequest? { queue.first { !isHidden($0) } }
+    private var activationObserver: NSObjectProtocol?
+
+    private func isHidden(_ request: ClaudeRequest) -> Bool {
+        !request.host.isEmpty && request.host == frontmostApp
+    }
 
     private var listener: NWListener?
     private var connections: [UUID: ClaudeConnection] = [:]
@@ -87,6 +98,13 @@ final class ClaudeBridge: ObservableObject {
 
     func start() {
         guard listener == nil else { return }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let id = app?.bundleIdentifier ?? ""
+            Task { @MainActor in self?.frontmostChanged(to: id) }
+        }
         do {
             let params = NWParameters.tcp
             let port = NWEndpoint.Port(rawValue: Self.port)!
@@ -210,6 +228,14 @@ final class ClaudeBridge: ObservableObject {
         updateShortcuts()
     }
 
+    private func frontmostChanged(to id: String) {
+        guard id != frontmostApp else { return }
+        frontmostApp = id
+        // Back in the session's app: its notices are old news there.
+        for request in queue where request.kind == .notice && isHidden(request) { remove(request.id) }
+        updateShortcuts()
+    }
+
     private func updateShortcuts() {
         // Accept / deny shortcuts only make sense for a yes-or-no card.
         if current?.kind == .permission || current?.kind == .plan {
@@ -240,20 +266,26 @@ final class ClaudeBridge: ObservableObject {
 
     private func handle(path: String, body: Data, connectionKey key: UUID) {
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        switch path {
+        // The hook adds `?host=<bundle id>` of the app the session runs in.
+        let parts = path.split(separator: "?", maxSplits: 1)
+        let route = parts.first.map(String.init) ?? path
+        let host = parts.count > 1
+            ? URLComponents(string: "?" + parts[1])?.queryItems?.first { $0.name == "host" }?.value ?? ""
+            : ""
+        switch route {
         case "/permission":
-            handlePermission(json, key: key)
+            handlePermission(json, key: key, host: host)
         case "/event":
             connections[key]?.respond(json: [:])
             connections[key] = nil
-            handleEvent(json)
+            handleEvent(json, host: host)
         default:
             connections[key]?.respond(json: [:])
             connections[key] = nil
         }
     }
 
-    private func handlePermission(_ json: [String: Any], key: UUID) {
+    private func handlePermission(_ json: [String: Any], key: UUID, host: String) {
         guard Defaults[.claudeIslandEnabled], Defaults[.claudeShowPermissions] else {
             // Turned off: answer nothing so Claude Code shows its usual prompt.
             connections[key]?.respond(json: [:])
@@ -278,6 +310,7 @@ final class ClaudeBridge: ObservableObject {
             symbol: Self.symbol(for: tool)
         )
         request.questions = questions
+        request.host = host
         if kind == .question { pendingInputs[request.id] = input }
         pendingCalls[request.id] = (tool, input)
         // Re-key so the connection is found by request id.
@@ -289,7 +322,7 @@ final class ClaudeBridge: ObservableObject {
         present(request)
     }
 
-    private func handleEvent(_ json: [String: Any]) {
+    private func handleEvent(_ json: [String: Any], host: String) {
         let event = json["hook_event_name"] as? String ?? ""
         let session = json["session_id"] as? String ?? ""
         let project = Self.project(from: json["cwd"] as? String)
@@ -327,13 +360,13 @@ final class ClaudeBridge: ObservableObject {
             present(ClaudeRequest(kind: .notice, sessionID: session, title: "Claude",
                                   detail: message, project: project, risk: .normal,
                                   canAlwaysAllow: false, symbol: "bell.fill"),
-                    autoDismiss: 8)
+                    autoDismiss: 8, host: host)
         case "Stop":
             guard Defaults[.claudeShowDone] else { return }
             present(ClaudeRequest(kind: .notice, sessionID: session, title: "Done",
                                   detail: "Terminé", project: project, risk: .normal,
                                   canAlwaysAllow: false, symbol: "checkmark.circle.fill"),
-                    autoDismiss: 5)
+                    autoDismiss: 5, host: host)
         default:
             break
         }
@@ -360,7 +393,11 @@ final class ClaudeBridge: ObservableObject {
         }
     }
 
-    private func present(_ request: ClaudeRequest, autoDismiss seconds: Double? = nil) {
+    private func present(_ request: ClaudeRequest, autoDismiss seconds: Double? = nil, host: String = "") {
+        var request = request
+        if !host.isEmpty { request.host = host }
+        // A notice about a session you are looking at would only repeat what Claude shows.
+        if request.kind == .notice && isHidden(request) { return }
         queue.append(request)
         // Cards waiting for an answer first, then notices, each in arrival order.
         queue.sort { ($0.waitsForAnswer ? 0 : 1) < ($1.waitsForAnswer ? 0 : 1) }
