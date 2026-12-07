@@ -80,6 +80,8 @@ final class ClaudeBridge: ObservableObject {
     /// Original tool input of an AskUserQuestion call: the answer sends it back with the answers added.
     private var pendingInputs: [UUID: [String: Any]] = [:]
     private var noticeTimers: [UUID: Task<Void, Never>] = [:]
+    /// Tool name and input of each waiting card, to spot the same call answered in Claude itself.
+    private var pendingCalls: [UUID: (tool: String, input: [String: Any])] = [:]
 
     private init() {}
 
@@ -200,6 +202,7 @@ final class ClaudeBridge: ObservableObject {
         queue.removeAll { $0.id == id }
         pendingSuggestions[id] = nil
         pendingInputs[id] = nil
+        pendingCalls[id] = nil
         noticeTimers[id]?.cancel()
         noticeTimers[id] = nil
         // The connection is already answered or already closed by the time we get here.
@@ -276,6 +279,7 @@ final class ClaudeBridge: ObservableObject {
         )
         request.questions = questions
         if kind == .question { pendingInputs[request.id] = input }
+        pendingCalls[request.id] = (tool, input)
         // Re-key so the connection is found by request id.
         if let conn = connections.removeValue(forKey: key) {
             conn.key = request.id
@@ -289,6 +293,21 @@ final class ClaudeBridge: ObservableObject {
         let event = json["hook_event_name"] as? String ?? ""
         let session = json["session_id"] as? String ?? ""
         let project = Self.project(from: json["cwd"] as? String)
+
+        // Answered in Claude itself (app or terminal): Claude does not stop the hook, so close the card here.
+        switch event {
+        case "PostToolUse", "PostToolUseFailure":
+            let tool = json["tool_name"] as? String ?? ""
+            let input = json["tool_input"] as? [String: Any] ?? [:]
+            dismissWaiting(in: session) { call in
+                call.tool == tool && Self.matches(call.input, input)
+            }
+        case "UserPromptSubmit", "Stop":
+            // A new prompt or the end of the turn: nothing in this session waits any more.
+            dismissWaiting(in: session) { _ in true }
+        default:
+            break
+        }
 
         guard Defaults[.claudeIslandEnabled] else { return }
         switch event {
@@ -317,6 +336,27 @@ final class ClaudeBridge: ObservableObject {
                     autoDismiss: 5)
         default:
             break
+        }
+    }
+
+    /// Closes the waiting cards of a session that were answered outside the notch.
+    /// The hook gets an empty answer, which Claude ignores since it already moved on.
+    private func dismissWaiting(in session: String, where test: ((tool: String, input: [String: Any])) -> Bool) {
+        guard !session.isEmpty else { return }
+        let ids = queue.filter { request in
+            guard request.waitsForAnswer, request.sessionID == session,
+                  let call = pendingCalls[request.id] else { return false }
+            return test(call)
+        }.map(\.id)
+        for id in ids { answer(id, .passThrough) }
+    }
+
+    /// Same call: every key of the waiting input has the same value after the tool ran
+    /// (AskUserQuestion adds its answers, so extra keys are fine).
+    private static func matches(_ waiting: [String: Any], _ ran: [String: Any]) -> Bool {
+        waiting.allSatisfy { key, value in
+            guard let other = ran[key] else { return false }
+            return (value as AnyObject).isEqual(other)
         }
     }
 
@@ -486,8 +526,11 @@ final class ClaudeConnection {
         let body = (try? JSONSerialization.data(withJSONObject: json)) ?? Data("{}".utf8)
         let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         finished = true
-        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { [weak self] _ in
-            self?.connection.cancel()
+        // Hold the connection itself: the wrapper is usually released before the send completes,
+        // and a socket that is never cancelled stays open (CLOSE_WAIT).
+        let connection = connection
+        connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in
+            connection.cancel()
         })
     }
 

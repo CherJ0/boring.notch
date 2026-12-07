@@ -22,6 +22,10 @@ wanted = {
     "PermissionRequest": (f"{script} permission", 300),
     "Notification": (f"{script} event", 5),
     "Stop": (f"{script} event", 5),
+    # Close the notch card when the request is answered in Claude itself.
+    "PostToolUse": (f"{script} event", 5),
+    "PostToolUseFailure": (f"{script} event", 5),
+    "UserPromptSubmit": (f"{script} event", 5),
 }
 for event, (command, timeout) in wanted.items():
     groups = hooks.setdefault(event, [])
