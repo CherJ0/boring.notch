@@ -78,6 +78,9 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 	private var serviceInProgress = false
 	private var finished = false
 	private var timeoutTask: Task<Void, Never>?
+	/// Window the share sheet (AirDrop…) attaches to. Without it macOS drops the sheet
+	/// in a corner of the screen, where it can outlive the share.
+	weak var sourceWindow: NSWindow?
 
 	init(id: UUID, onEnd: @escaping () -> Void, onBegin: @escaping () -> Void, onFinish: @escaping () -> Void) {
 		self.id = id
@@ -103,10 +106,12 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 		startTimeoutFallback()
 	}
 	
+	/// Safety net only: the share sheet stays open while you pick a device, so this must not
+	/// end the share early (that released the sheet and left it stuck on the desktop).
 	private func startTimeoutFallback() {
 		timeoutTask?.cancel()
 		timeoutTask = Task { @MainActor [weak self] in
-			try? await Task.sleep(for: .seconds(2))
+			try? await Task.sleep(for: .seconds(600))
 			guard let self = self, !Task.isCancelled else { return }
 			if !self.finished {
 				self.finishIfNeeded()
@@ -152,6 +157,11 @@ final class SharingLifecycleDelegate: NSObject, NSSharingServiceDelegate, NSShar
 
 	func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: Error) {
 		finishIfNeeded()
+	}
+
+	func sharingService(_ sharingService: NSSharingService, sourceWindowForShareItems items: [Any],
+	                    sharingContentScope: UnsafeMutablePointer<NSSharingService.SharingContentScope>) -> NSWindow? {
+		sourceWindow
 	}
 }
 

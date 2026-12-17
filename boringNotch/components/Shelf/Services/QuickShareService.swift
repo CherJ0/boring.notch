@@ -122,6 +122,7 @@ class QuickShareService: ObservableObject {
             self?.lifecycleDelegate = nil
             self?.stopSharingAccessingURLs()
         }
+        delegate.sourceWindow = view?.window
         lifecycleDelegate = delegate
 
         if let svc = cachedServices[provider.id], svc.canPerform(withItems: items) {
